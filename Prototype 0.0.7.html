@@ -1,0 +1,214 @@
+
+<style>
+  #gw{position:relative;width:100%;height:520px;overflow:hidden;border-radius:var(--border-radius-lg);border:0.5px solid var(--color-border-tertiary);background:#87CEEB}
+  #gui{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:white;font-family:var(--font-sans);text-align:center;background:rgba(0,0,0,.55);padding:20px 28px;border-radius:var(--border-radius-lg);z-index:10;cursor:pointer}
+  #gui h2{margin:0 0 4px;font-size:18px;font-weight:500}
+  #gui p{margin:4px 0;font-size:13px;opacity:.85}
+  #gui kbd{background:rgba(255,255,255,.2);border-radius:4px;padding:1px 5px;font-family:var(--font-mono);font-size:12px}
+  #swatch-row{display:flex;justify-content:center;gap:8px;margin-top:12px}
+  .sw{width:24px;height:24px;border-radius:50%;cursor:pointer;border:2px solid transparent;transition:transform .1s;flex-shrink:0}
+  .sw.active{border-color:white;transform:scale(1.2)}
+  #ch{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:white;font-size:22px;font-weight:bold;pointer-events:none;display:none;z-index:10;text-shadow:0 0 3px rgba(0,0,0,.8)}
+  #cbar{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);display:none;gap:8px;z-index:10;align-items:center}
+  #vtag{position:absolute;top:10px;right:12px;color:rgba(255,255,255,.7);font-family:var(--font-mono);font-size:11px;z-index:10;pointer-events:none}
+</style>
+
+<div id="gw">
+  <div id="gui">
+    <h2>Yet Another Building Game</h2>
+    <p style="font-size:11px;opacity:.5;margin-bottom:6px">v0.0.7</p>
+    <p><kbd>WASD</kbd> Move &nbsp;|&nbsp; <kbd>Space</kbd> Jump</p>
+    <p><kbd>LClick</kbd> Place &nbsp;|&nbsp; <kbd>RClick</kbd> Remove</p>
+    <p><kbd>1–7</kbd> Pick colour</p>
+    <div id="swatch-row"></div>
+    <p style="margin-top:10px;font-size:12px;opacity:.6">Click anywhere to start</p>
+  </div>
+  <div id="ch">+</div>
+  <div id="vtag">0.0.7</div>
+  <div id="cbar"></div>
+  <canvas id="gc"></canvas>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+  const COLORS=['#ddaa44','#4a9edd','#5dca85','#e24b4a','#a87bef','#f0997b','#eeeeee'];
+  let currentColorIdx=0;
+
+  const swatchRow=document.getElementById('swatch-row');
+  const cbar=document.getElementById('cbar');
+  const pauseSwatches=[];
+  const hudSwatches=[];
+
+  function setColor(i){
+    currentColorIdx=i;
+    pauseSwatches.forEach((s,j)=>s.classList.toggle('active',j===i));
+    hudSwatches.forEach((s,j)=>s.classList.toggle('active',j===i));
+  }
+
+  COLORS.forEach((c,i)=>{
+    const ps=document.createElement('div');
+    ps.className='sw'+(i===0?' active':'');
+    ps.style.background=c;
+    ps.addEventListener('click',e=>{e.stopPropagation();setColor(i);});
+    swatchRow.appendChild(ps);
+    pauseSwatches.push(ps);
+
+    const hs=document.createElement('div');
+    hs.className='sw'+(i===0?' active':'');
+    hs.style.background=c;
+    hs.addEventListener('click',e=>{e.stopPropagation();setColor(i);});
+    cbar.appendChild(hs);
+    hudSwatches.push(hs);
+  });
+
+  const wrap=document.getElementById('gw');
+  const canvas=document.getElementById('gc');
+  const gui=document.getElementById('gui');
+  const crosshair=document.getElementById('ch');
+
+  const GRAVITY=-20,JUMP=8,SPEED=8;
+  const PH=0.9,PR=0.25,EYE=0.35;
+
+  const W=wrap.offsetWidth,H=wrap.offsetHeight;
+  canvas.width=W;canvas.height=H;
+
+  const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+  renderer.setSize(W,H);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+
+  const scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x87CEEB);
+  scene.fog=new THREE.Fog(0x87CEEB,30,100);
+
+  const camera=new THREE.PerspectiveCamera(75,W/H,0.05,500);
+  camera.position.set(0,PH+EYE,0);
+
+  scene.add(new THREE.AmbientLight(0xffffff,0.7));
+  const dlight=new THREE.DirectionalLight(0xffffff,0.8);
+  dlight.position.set(10,20,10);scene.add(dlight);
+
+  const objects=[],voxels=[];
+  const planeGeo=new THREE.PlaneGeometry(200,200);
+  planeGeo.rotateX(-Math.PI/2);
+  const plane=new THREE.Mesh(planeGeo,new THREE.MeshLambertMaterial({color:0x808080}));
+  scene.add(plane);objects.push(plane);
+  scene.add(new THREE.GridHelper(200,200));
+
+  const cubeGeo=new THREE.BoxGeometry(1,1,1);
+
+  let locked=false;
+  const move={f:false,b:false,l:false,r:false};
+  let velY=0,onGround=false,yaw=0,pitch=0;
+  const getFeet=()=>camera.position.y-PH-EYE;
+
+  gui.addEventListener('click',e=>{
+    if(e.target.classList.contains('sw'))return;
+    canvas.requestPointerLock();
+  });
+
+  document.addEventListener('pointerlockchange',()=>{
+    locked=document.pointerLockElement===canvas;
+    gui.style.display=locked?'none':'block';
+    crosshair.style.display=locked?'block':'none';
+    cbar.style.display=locked?'flex':'none';
+  });
+
+  document.addEventListener('mousemove',e=>{
+    if(!locked)return;
+    yaw-=e.movementX*0.002;
+    pitch=Math.max(-Math.PI/2+0.01,Math.min(Math.PI/2-0.01,pitch-e.movementY*0.002));
+    camera.quaternion.setFromEuler(new THREE.Euler(pitch,yaw,0,'YXZ'));
+  });
+
+  document.addEventListener('keydown',e=>{
+    if(!locked)return;
+    if(e.code==='KeyW')move.f=true;
+    if(e.code==='KeyS')move.b=true;
+    if(e.code==='KeyA')move.l=true;
+    if(e.code==='KeyD')move.r=true;
+    if(e.code==='Space'){if(onGround){velY=JUMP;onGround=false;}e.preventDefault();}
+    const n=parseInt(e.key);
+    if(n>=1&&n<=7)setColor(n-1);
+  });
+  document.addEventListener('keyup',e=>{
+    if(e.code==='KeyW')move.f=false;
+    if(e.code==='KeyS')move.b=false;
+    if(e.code==='KeyA')move.l=false;
+    if(e.code==='KeyD')move.r=false;
+  });
+
+  const ray=new THREE.Raycaster();
+  const ctr=new THREE.Vector2(0,0);
+
+  canvas.addEventListener('mousedown',e=>{
+    if(!locked)return;
+    ray.setFromCamera(ctr,camera);
+    const hits=ray.intersectObjects(objects,false);
+    if(!hits.length)return;
+    const hit=hits[0];
+    if(e.button===0){
+      const pos=hit.point.clone().addScaledVector(hit.face.normal,0.5);
+      pos.x=Math.floor(pos.x)+0.5;
+      pos.y=Math.floor(pos.y)+0.5;
+      pos.z=Math.floor(pos.z)+0.5;
+      const dx=Math.abs(pos.x-camera.position.x);
+      const dz=Math.abs(pos.z-camera.position.z);
+      const dy=pos.y-getFeet();
+      if(dx<PR+0.5&&dz<PR+0.5&&dy>=0&&dy<PH+1)return;
+      const v=new THREE.Mesh(cubeGeo,new THREE.MeshLambertMaterial({color:new THREE.Color(COLORS[currentColorIdx])}));
+      v.position.copy(pos);
+      scene.add(v);objects.push(v);voxels.push(v);
+    } else if(e.button===2&&hit.object!==plane){
+      scene.remove(hit.object);
+      const i=objects.indexOf(hit.object);if(i>-1)objects.splice(i,1);
+      const j=voxels.indexOf(hit.object);if(j>-1)voxels.splice(j,1);
+    }
+  });
+  canvas.addEventListener('contextmenu',e=>e.preventDefault());
+
+  function resolveCollisions(){
+    const px=camera.position.x,pz=camera.position.z;
+    const feetY=getFeet(),headY=feetY+PH;
+    for(const m of voxels){
+      const bx=m.position.x,by=m.position.y,bz=m.position.z,h=0.5;
+      if(px<bx-h-PR||px>bx+h+PR||pz<bz-h-PR||pz>bz+h+PR)continue;
+      if(feetY>=by+h||headY<=by-h)continue;
+      const oTop=by+h-feetY,oBot=headY-(by-h);
+      const oL=px-(bx-h-PR),oR=bx+h+PR-px;
+      const oF=pz-(bz-h-PR),oB=bz+h+PR-pz;
+      const mn=Math.min(oTop,oBot,oL,oR,oF,oB);
+      if(mn===oTop){camera.position.y=by+h+PH+EYE;if(velY<0){velY=0;onGround=true;}}
+      else if(mn===oBot){camera.position.y=by-h-EYE;if(velY>0)velY=0;}
+      else if(mn===oL)camera.position.x=bx-h-PR;
+      else if(mn===oR)camera.position.x=bx+h+PR;
+      else if(mn===oF)camera.position.z=bz-h-PR;
+      else camera.position.z=bz+h+PR;
+    }
+  }
+
+  const fwd=new THREE.Vector3(),right=new THREE.Vector3(),UP=new THREE.Vector3(0,1,0);
+  let prev=performance.now();
+
+  function animate(){
+    requestAnimationFrame(animate);
+    const now=performance.now(),dt=Math.min((now-prev)/1000,0.05);
+    prev=now;
+    if(locked){
+      camera.getWorldDirection(fwd);fwd.y=0;fwd.normalize();
+      right.crossVectors(fwd,UP).normalize();
+      if(move.f)camera.position.addScaledVector(fwd,SPEED*dt);
+      if(move.b)camera.position.addScaledVector(fwd,-SPEED*dt);
+      if(move.l)camera.position.addScaledVector(right,-SPEED*dt);
+      if(move.r)camera.position.addScaledVector(right,SPEED*dt);
+      velY+=GRAVITY*dt;
+      camera.position.y+=velY*dt;
+      if(getFeet()<=0){camera.position.y=PH+EYE;velY=0;onGround=true;}
+      else onGround=false;
+      resolveCollisions();
+    }
+    renderer.render(scene,camera);
+  }
+  animate();
+})();
+</script>
